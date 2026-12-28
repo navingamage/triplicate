@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{{if .Sheet}}Sheet {{printf "%06d" .Sheet.Number}}{{else}}All checked{{end}} · {{.Title}}</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --ink: #14161f; --muted: #5c6070; --line: #d9dce4; --flag: #a14700; --flagbg: #fff5e8; --accent: #1f5fd0; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #12141b; --ink: #eceef4; --muted: #9ba1b3; --line: #30343f; --flag: #ffb469; --flagbg: #2b2115; --accent: #7fabff; } }
+  body { font: 16px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--ink); max-width: 62rem; margin: 0 auto; padding: 1.5rem 1.25rem 7rem; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  header p, .why { color: var(--muted); margin: .2rem 0 0; }
+  .row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(15rem, 2fr); gap: 1.25rem; align-items: start; padding: 1rem 0; border-top: 1px solid var(--line); }
+  .row.ask { background: var(--flagbg); margin: 0 -1.25rem; padding: 1rem 1.25rem; }
+  .row img { max-width: 100%; max-height: 17rem; display: block; background: #fff; border: 1px solid var(--line); }
+  label, legend { font-weight: 600; display: block; margin-bottom: .3rem; padding: 0; }
+  fieldset { border: 0; margin: 0; padding: 0; }
+  fieldset label { font-weight: 400; margin: .15rem 0; }
+  input:not([type=radio]), textarea { font: inherit; width: 100%; box-sizing: border-box; padding: .5rem; border: 1px solid var(--muted); border-radius: 4px; background: var(--bg); color: inherit; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .why { font-size: .9rem; } .ask .why, .bad { color: var(--flag); }
+  footer { position: fixed; inset: auto 0 0; background: var(--bg); border-top: 1px solid var(--line); padding: .8rem 1.25rem; }
+  footer div { max-width: 62rem; margin: 0 auto; display: flex; gap: 1rem; align-items: center; }
+  button { font: 600 1rem system-ui; padding: .6rem 1.2rem; border: 0; border-radius: 4px; background: var(--accent); color: var(--bg); }
+  @media (max-width: 42rem) { .row { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+{{if .Sheet}}
+<form method="post">
+<header>
+  <h1>{{.Title}}, sheet {{printf "%06d" .Sheet.Number}}</h1>
+  <p>{{.Left}} {{if eq .Left 1}}sheet needs{{else}}sheets need{{end}} a person. Type what the picture says, and correct anything that was read wrongly.</p>
+</header>
+{{range .Rows}}
+<div class="row{{if .Ask}} ask{{end}}">
+  <div>{{if .Crop}}<img src="crop/{{.Crop}}" alt="{{.Field.Label}}, as written on the sheet">{{end}}</div>
+  <div>
+  {{$row := .}}
+  {{if .Options}}
+    <fieldset><legend>{{.Field.Label}}{{if .Field.Required}} *{{end}}</legend>
+    {{range $i, $o := .Options}}<label><input type="radio" name="{{$row.Field.Column}}" value="{{$o.Value}}"{{if eq $o.Value $row.Value}} checked{{end}}{{if and $row.Focus (eq $i 0)}} autofocus{{end}}> {{$o.Text}}</label>
+    {{end}}{{if not .Field.Required}}<label><input type="radio" name="{{.Field.Column}}" value=""{{if eq .Value ""}} checked{{end}}> No answer</label>{{end}}
+    </fieldset>
+  {{else}}
+    <label for="f-{{.Field.Column}}">{{.Field.Label}}{{if .Field.Required}} *{{end}}</label>
+    {{if gt .Field.Lines 1}}<textarea id="f-{{.Field.Column}}" name="{{.Field.Column}}" rows="4"{{if .Focus}} autofocus{{end}}>{{.Value}}</textarea>
+    {{else}}<input id="f-{{.Field.Column}}" name="{{.Field.Column}}" value="{{.Value}}" autocomplete="off"{{if .Date}} type="date"{{end}}{{if .Focus}} autofocus{{end}}>{{end}}
+  {{end}}
+  {{if .Bad}}<p class="why bad" role="alert">{{.Bad}}</p>{{else if .Why}}<p class="why">{{.Why}}</p>{{end}}
+  </div>
+</div>
+{{end}}
+<footer><div><button>Save and go on</button><a href="?after={{.Sheet.Number}}">Leave this one for later</a></div></footer>
+</form>
+{{else}}
+<h1>{{if .Skipped}}{{.Skipped}} left for later{{else}}Every sheet has been checked{{end}}</h1>
+<p>{{if .Skipped}}<a href="./">Go back to them</a>, or close this page.{{else}}Close this page, then run <code>triplicate export</code>.{{end}}</p>
+{{end}}
+</body>
+</html>
