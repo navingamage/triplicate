@@ -1,0 +1,246 @@
+// Package sheet decides what a paper form looks like. The same layout is used
+// to print the page and to read a photograph of it, so the two cannot drift.
+package sheet
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/navingamage/triplicate/internal/schema"
+)
+
+// Kind is how a question is answered on paper.
+type Kind string
+
+const (
+	Choice Kind = "choice" // one box from a list, read by machine
+	YesNo  Kind = "yesno"
+	Number Kind = "number" // a grid of digits
+	Date   Kind = "date"
+	Text   Kind = "text" // handwriting, cropped for a person to type
+)
+
+// Field is one question.
+type Field struct {
+	Column   string   `json:"column"`
+	Label    string   `json:"label"`
+	Kind     Kind     `json:"kind"`
+	Options  []string `json:"options,omitempty"`
+	Digits   int      `json:"digits,omitempty"`   // before the decimal point
+	Decimals int      `json:"decimals,omitempty"` // after it
+	Lines    int      `json:"lines,omitempty"`
+	Min      *float64 `json:"min,omitempty"`
+	Max      *float64 `json:"max,omitempty"`
+	Required bool     `json:"required,omitempty"`
+}
+
+// Spec is a form. It is saved as JSON beside the PDF, meant to be edited before
+// printing and needed again for reading.
+type Spec struct {
+	Table   string   `json:"table"`
+	Title   string   `json:"title"`
+	Paper   string   `json:"paper"` // letter or a4
+	Next    int      `json:"next_sheet"`
+	Fields  []Field  `json:"fields"`
+	Skipped []string `json:"skipped,omitempty"` // columns the database fills in
+}
+
+// FromTable makes a first draft of a form for a table.
+func FromTable(t *schema.Table, paper string) *Spec {
+	s := &Spec{Table: t.Name, Title: Humanise(t.Name), Paper: paper, Next: 1}
+	for _, c := range t.Columns {
+		if c.Auto {
+			s.Skipped = append(s.Skipped, c.Name)
+			continue
+		}
+		s.Fields = append(s.Fields, fromColumn(c))
+	}
+	return s
+}
+
+func fromColumn(c schema.Column) Field {
+	f := Field{Column: c.Name, Label: Humanise(c.Name), Required: c.Required, Min: c.Min, Max: c.Max, Kind: Text, Lines: 1}
+	has := func(parts ...string) bool {
+		for _, p := range parts {
+			if strings.Contains(c.Type, p) {
+				return true
+			}
+		}
+		return false
+	}
+	arg := func(i, otherwise int) int {
+		if i < len(c.Args) {
+			return c.Args[i]
+		}
+		return otherwise
+	}
+	switch {
+	case len(c.Options) > 0:
+		f.Kind, f.Options = Choice, c.Options
+	case has("bool"), c.Type == "tinyint" && arg(0, 0) == 1:
+		f.Kind = YesNo
+	case c.Type == "date":
+		f.Kind = Date
+	case has("numeric", "decimal"):
+		f.Kind, f.Decimals = Number, arg(1, 0)
+		f.Digits = arg(0, 6) - f.Decimals
+	case has("real", "double", "float"):
+		f.Kind, f.Digits, f.Decimals = Number, 4, 2
+	case has("int") && !has("interval", "point"):
+		f.Kind, f.Digits = Number, 5
+		if has("small") {
+			f.Digits = 4
+		} else if has("tiny") {
+			f.Digits = 3
+		}
+	}
+	if f.Kind == Number {
+		if f.Max != nil && *f.Max >= 1 {
+			f.Digits = len(fmt.Sprint(int64(*f.Max)))
+		}
+		f.Digits = min(max(f.Digits, 1), 9)
+		f.Decimals = min(f.Decimals, 3)
+		f.Lines = 0
+	}
+	if f.Kind == Text {
+		// A date with a time, an address or a note is still handwriting.
+		n := arg(0, 0)
+		switch {
+		case n > 0 && n <= 60, has("char") && n == 1:
+		case has("char", "text", "clob") && longName(c.Name):
+			f.Lines = 4
+		}
+	} else {
+		f.Lines = 0
+	}
+	return f
+}
+
+func longName(name string) bool {
+	name = strings.ToLower(name)
+	for _, w := range []string{"note", "comment", "description", "details", "reason", "history", "summary", "remarks", "complaint", "needs"} {
+		if strings.Contains(name, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// Humanise turns a column name into something to print beside a box.
+func Humanise(name string) string {
+	var b strings.Builder
+	prevLower := false
+	for _, r := range name {
+		upper := r >= 'A' && r <= 'Z'
+		switch {
+		case r == '_' || r == '-' || r == '.':
+			b.WriteByte(' ')
+			prevLower = false
+			continue
+		case upper && prevLower:
+			b.WriteByte(' ')
+		}
+		b.WriteRune(r)
+		prevLower = r >= 'a' && r <= 'z'
+	}
+	words := strings.Fields(strings.ToLower(b.String()))
+	for i, w := range words {
+		switch w {
+		case "id", "dob", "gp", "uuid", "url", "sms", "nhs", "ohip", "zip":
+			words[i] = strings.ToUpper(w)
+		case "dt":
+			words[i] = "date"
+		case "num", "no":
+			words[i] = "number"
+		case "addr":
+			words[i] = "address"
+		}
+	}
+	s := strings.Join(words, " ")
+	if s == "" {
+		return name
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// Validate catches mistakes made while editing the file by hand.
+func (s *Spec) Validate() error {
+	if len(s.Fields) == 0 {
+		return errors.New("the form has no questions")
+	}
+	if s.Paper != "letter" && s.Paper != "a4" {
+		return fmt.Errorf("paper is %q and should be letter or a4", s.Paper)
+	}
+	if s.Next < 1 {
+		return errors.New("next_sheet should be 1 or more")
+	}
+	seen := map[string]bool{}
+	for _, f := range s.Fields {
+		where := fmt.Sprintf("question %q", f.Column)
+		if f.Column == "" || seen[f.Column] {
+			return fmt.Errorf("%s is missing its column or appears twice", where)
+		}
+		seen[f.Column] = true
+		switch f.Kind {
+		case Choice:
+			if len(f.Options) < 2 {
+				return fmt.Errorf("%s needs at least two options", where)
+			}
+		case Number:
+			if f.Digits < 1 || f.Digits > 12 || f.Decimals < 0 || f.Decimals > 4 {
+				return fmt.Errorf("%s should have 1 to 12 digits and up to 4 decimals", where)
+			}
+		case Text:
+			if f.Lines < 1 || f.Lines > 20 {
+				return fmt.Errorf("%s should have 1 to 20 lines", where)
+			}
+		case YesNo, Date:
+		default:
+			return fmt.Errorf("%s has an unknown kind %q", where, f.Kind)
+		}
+	}
+	return nil
+}
+
+// Hash identifies a layout. It is printed on every page, so a photograph can be
+// matched to the version of the form it was taken of.
+func (s *Spec) Hash() uint32 {
+	c := *s
+	c.Next = 0
+	c.Skipped = nil
+	b, err := json.Marshal(c)
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(b)
+	return uint32(sum[0])<<16 | uint32(sum[1])<<8 | uint32(sum[2])
+}
+
+// Load reads a form and checks it.
+func Load(path string) (*Spec, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var s Spec
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := s.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &s, nil
+}
+
+// Save writes the form for a person to edit.
+func (s *Spec) Save(path string) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
