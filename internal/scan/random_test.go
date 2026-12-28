@@ -16,6 +16,9 @@ import (
 // and allows none. TRIPLICATE_TRIALS sets how many, for a longer run.
 func TestNoSilentMistakes(t *testing.T) {
 	trials := 60
+	if testing.Short() {
+		trials = 4
+	}
 	if n, err := strconv.Atoi(os.Getenv("TRIPLICATE_TRIALS")); err == nil {
 		trials = n
 	}

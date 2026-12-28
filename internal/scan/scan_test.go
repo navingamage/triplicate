@@ -71,6 +71,9 @@ func TestPhotographs(t *testing.T) {
 		}),
 	} {
 		for _, paper := range []string{"letter", "a4"} {
+			if testing.Short() && name != "all at once" {
+				continue
+			}
 			t.Run(name+" "+paper, func(t *testing.T) {
 				t.Parallel()
 				s := intake(t, paper)
