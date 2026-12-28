@@ -71,9 +71,11 @@ func read(g *grey, w *warp, f sheet.Placed) Answer {
 	a.Crop = crop(g, at, f.Write)
 
 	fills := make([]float64, len(f.Marks))
+	shades := make([]float64, len(f.Marks))
 	for i, m := range f.Marks {
-		fills[i] = fill(g, settle(g, at, m), m)
+		fills[i], shades[i] = fill(g, settle(g, at, m), m)
 	}
+	smudged(fills, shades)
 	switch f.Kind {
 	case sheet.Choice, sheet.YesNo:
 		opts := f.Options
@@ -102,6 +104,23 @@ const (
 	sure  = 0.12
 	solid = 0.88
 )
+
+// smudged catches marks that a poor photograph has blurred away to a haze. No
+// single point in the box is dark enough to be ink, but the box as a whole is
+// darker than the empty ones beside it. That is a reason to ask, not an answer.
+func smudged(fills, shades []float64) {
+	if len(shades) < 2 {
+		return
+	}
+	s := append([]float64(nil), shades...)
+	sort.Float64s(s)
+	usual := s[(len(s)-1)/2]
+	for i := range fills {
+		if fills[i] < empty && shades[i] > usual+0.035 {
+			fills[i] = empty
+		}
+	}
+}
 
 func choice(a *Answer, fills []float64, opts []string) {
 	var marked, open, faint []int
@@ -263,8 +282,8 @@ func date(a *Answer, ds []digit) {
 }
 
 // fill measures how much of the inside of a box is ink, against the paper just
-// around it.
-func fill(g *grey, at func(x, y float64) geom.Point, m sheet.Mark) float64 {
+// around it. shade is the average darkness, which a blurred mark still has.
+func fill(g *grey, at func(x, y float64) geom.Point, m sheet.Mark) (covered, shade float64) {
 	cx, cy := m.Centre()
 	var around []float64
 	for i := range 24 {
@@ -285,12 +304,14 @@ func fill(g *grey, at func(x, y float64) geom.Point, m sheet.Mark) float64 {
 				continue
 			}
 			total++
-			if g.at(at(cx+dx, cy+dy)) < white*0.76 {
+			v := g.at(at(cx+dx, cy+dy)) / max(white, 1)
+			shade += 1 - v
+			if v < 0.76 {
 				ink++
 			}
 		}
 	}
-	return float64(ink) / float64(total)
+	return float64(ink) / float64(total), shade / float64(total)
 }
 
 // align nudges a whole question into place by laying the outlines of its boxes
