@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build for every platform
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir dist
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*} arch=${target#*/} dir=triplicate_${os}_${arch} exe=triplicate
+            [ "$os" = windows ] && exe=triplicate.exe
+            mkdir "dist/$dir"
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.Version=$GITHUB_REF_NAME" -o "dist/$dir/$exe" ./cmd/triplicate
+            cp LICENSE README.md "dist/$dir/"
+            if [ "$os" = windows ]; then (cd dist && zip -qr "$dir.zip" "$dir"); else tar -C dist -czf "dist/$dir.tar.gz" "$dir"; fi
+            rm -r "dist/$dir"
+          done
+          cd dist && sha256sum * > SHA256SUMS
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes

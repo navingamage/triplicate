@@ -7,10 +7,10 @@
 | enum, `CHECK (x IN (...))`, MySQL `ENUM` | one tick box for each choice |
 | boolean, `TINYINT(1)` | yes or no |
 | integer, decimal | a column of circles for each digit |
-| date | day, month and year in circles |
-| short text, time, timestamp | one line |
+| date, time, timestamp | the day, month, year, hour and minute in circles |
+| short text | one line |
 | long text | several lines |
-| serial, identity, default of now | left out |
+| serial, identity, default of now | left out, unless named with `--ask` |
 | binary, JSON, UUID, geometry | left out, unless `NOT NULL` |
 
 `NOT NULL` puts a star on the question. A `BETWEEN` or a comparison in a `CHECK`
@@ -47,7 +47,7 @@ noticed, and how the pages of a long form find each other.
   blacked out is the answer.
 - A mark is faint, or blurred.
 - A digit is missing from the middle of a number.
-- The date does not exist.
+- The date or the time does not exist, or a timestamp has only one of them.
 - The number is outside the limits the database sets.
 - There is handwriting.
 - A required question is blank.
@@ -62,8 +62,24 @@ person filling it in and the person checking it. Only the circles are read. A
 number may start at the left or line up on the right, and an empty decimal is
 left off.
 
-There is no place for a minus sign. A column that can be negative needs a
-separate question.
+A column whose `CHECK` allows less than zero gets a box to mark for a minus. For
+any other, add `"signed": true` to the question.
+
+Times are on the 24 hour clock and carry no time zone. The database will take
+them as being in its own.
+
+## Scanned PDFs
+
+`triplicate` takes the page pictures out of a PDF. It is not a general PDF
+reader. It understands pages stored as JPEG or plain compressed pixels, which is
+what scanners send in colour or grey. Black and white fax compression is refused
+with a message that says what to change on the scanner.
+
+## Fonts
+
+With `--font`, the letters that are used are copied into the PDF, so it prints
+the same anywhere. The font is needed only to print. Check that its licence
+allows embedding.
 
 ## Files
 
