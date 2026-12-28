@@ -45,7 +45,7 @@
   {{else}}
     <label for="f-{{.Field.Column}}">{{.Field.Label}}{{if .Field.Required}} *{{end}}</label>
     {{if gt .Field.Lines 1}}<textarea id="f-{{.Field.Column}}" name="{{.Field.Column}}" rows="4"{{if .Focus}} autofocus{{end}}>{{.Value}}</textarea>
-    {{else}}<input id="f-{{.Field.Column}}" name="{{.Field.Column}}" value="{{.Value}}" autocomplete="off"{{if .Date}} type="date"{{end}}{{if .Focus}} autofocus{{end}}>{{end}}
+    {{else}}<input id="f-{{.Field.Column}}" name="{{.Field.Column}}" value="{{.Value}}" autocomplete="off"{{with .Type}} type="{{.}}"{{end}}{{if .Focus}} autofocus{{end}}>{{end}}
   {{end}}
   {{if .Bad}}<p class="why bad" role="alert">{{.Bad}}</p>{{else if .Why}}<p class="why">{{.Why}}</p>{{end}}
   </div>

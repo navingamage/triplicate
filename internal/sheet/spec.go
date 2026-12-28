@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/navingamage/triplicate/internal/schema"
@@ -21,6 +22,8 @@ const (
 	YesNo  Kind = "yesno"
 	Number Kind = "number" // a grid of digits
 	Date   Kind = "date"
+	Moment Kind = "datetime" // a date and the time of day
+	Clock  Kind = "time"
 	Text   Kind = "text" // handwriting, cropped for a person to type
 )
 
@@ -32,10 +35,61 @@ type Field struct {
 	Options  []string `json:"options,omitempty"`
 	Digits   int      `json:"digits,omitempty"`   // before the decimal point
 	Decimals int      `json:"decimals,omitempty"` // after it
+	Signed   bool     `json:"signed,omitempty"`   // adds a box for a minus
 	Lines    int      `json:"lines,omitempty"`
 	Min      *float64 `json:"min,omitempty"`
 	Max      *float64 `json:"max,omitempty"`
 	Required bool     `json:"required,omitempty"`
+
+	// Labels are the words to print for options that are codes, such as
+	// {"3": "North ward"}.
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// Shown is what the paper says for an option.
+func (f Field) Shown(option string) string {
+	if l := f.Labels[option]; l != "" {
+		return l
+	}
+	return option
+}
+
+// Words are the parts of the form that do not come from the table, for printing
+// it in another language. Anything left empty is in English.
+type Words struct {
+	Yes     string `json:"yes,omitempty"`
+	No      string `json:"no,omitempty"`
+	Minus   string `json:"minus,omitempty"`
+	Date    string `json:"date,omitempty"` // one letter a digit: DDMMYYYY
+	Time    string `json:"time,omitempty"` // HHMM
+	Boxes   string `json:"boxes,omitempty"`
+	Numbers string `json:"numbers,omitempty"`
+	Sheet   string `json:"sheet,omitempty"`
+	Page    string `json:"page,omitempty"`
+}
+
+var english = Words{
+	Yes: "Yes", No: "No", Minus: "minus", Date: "DDMMYYYY", Time: "HHMM", Sheet: "Sheet", Page: "Page",
+	Boxes:   "Mark boxes with an X. If you mark the wrong box, black it out completely and mark the right one.",
+	Numbers: "Write numbers in the squares and fill one circle below each digit. A star means the answer is needed.",
+}
+
+// Say returns the words with the gaps filled in.
+func (s *Spec) Say() Words {
+	if s.Words == nil {
+		return english
+	}
+	w := *s.Words
+	for _, p := range []struct {
+		to   *string
+		from string
+	}{{&w.Yes, english.Yes}, {&w.No, english.No}, {&w.Minus, english.Minus}, {&w.Date, english.Date}, {&w.Time, english.Time},
+		{&w.Boxes, english.Boxes}, {&w.Numbers, english.Numbers}, {&w.Sheet, english.Sheet}, {&w.Page, english.Page}} {
+		if *p.to == "" {
+			*p.to = p.from
+		}
+	}
+	return w
 }
 
 // Spec is a form. It is saved as JSON beside the PDF, meant to be edited before
@@ -48,13 +102,16 @@ type Spec struct {
 	Next    int      `json:"next_sheet"`
 	Fields  []Field  `json:"fields"`
 	Skipped []string `json:"skipped,omitempty"` // columns nobody writes by hand
+	Words   *Words   `json:"words,omitempty"`
 }
 
-// FromTable makes a first draft of a form for a table.
-func FromTable(t *schema.Table, paper string) *Spec {
+// FromTable makes a first draft of a form for a table. Columns the database
+// fills in are left out, unless they are named in ask.
+func FromTable(t *schema.Table, paper string, ask ...string) *Spec {
 	s := &Spec{Schema: t.Schema, Table: t.Name, Title: Humanise(t.Name), Paper: paper, Next: 1}
 	for _, c := range t.Columns {
-		if c.Auto || !c.Required && unwritable(c.Type) {
+		wanted := slices.ContainsFunc(ask, func(a string) bool { return strings.EqualFold(a, c.Name) })
+		if !wanted && (c.Auto || !c.Required && unwritable(c.Type)) {
 			s.Skipped = append(s.Skipped, c.Name)
 			continue
 		}
@@ -97,6 +154,10 @@ func fromColumn(c schema.Column) Field {
 		f.Kind = YesNo
 	case c.Type == "date":
 		f.Kind = Date
+	case has("timestamp", "datetime"):
+		f.Kind = Moment
+	case strings.HasPrefix(c.Type, "time"):
+		f.Kind = Clock
 	case has("numeric", "decimal"):
 		f.Kind, f.Decimals = Number, arg(1, 0)
 		f.Digits = arg(0, 6) - f.Decimals
@@ -116,12 +177,15 @@ func fromColumn(c schema.Column) Field {
 		if f.Max != nil && *f.Max >= 1 {
 			f.Digits = len(fmt.Sprint(int64(*f.Max)))
 		}
+		if f.Min != nil && *f.Min < 0 {
+			f.Signed = true
+			f.Digits = max(f.Digits, len(fmt.Sprint(int64(-*f.Min))))
+		}
 		f.Digits = min(max(f.Digits, 1), 9)
 		f.Decimals = min(f.Decimals, 3)
 		f.Lines = 0
 	}
 	if f.Kind == Text {
-		// A date with a time, an address or a note is still handwriting.
 		n := arg(0, 0)
 		switch {
 		case n > 0 && n <= 60, has("char") && n == 1:
@@ -192,6 +256,9 @@ func (s *Spec) Validate() error {
 	if s.Next < 1 {
 		return errors.New("next_sheet should be 1 or more")
 	}
+	if w := s.Say(); len([]rune(w.Date)) != 8 || len([]rune(w.Time)) != 4 {
+		return errors.New("the words for a date need 8 letters, such as DDMMYYYY, and for a time 4, such as HHMM")
+	}
 	seen := map[string]bool{}
 	for _, f := range s.Fields {
 		where := fmt.Sprintf("question %q", f.Column)
@@ -212,7 +279,7 @@ func (s *Spec) Validate() error {
 			if f.Lines < 1 || f.Lines > 20 {
 				return fmt.Errorf("%s should have 1 to 20 lines", where)
 			}
-		case YesNo, Date:
+		case YesNo, Date, Moment, Clock:
 		default:
 			return fmt.Errorf("%s has an unknown kind %q", where, f.Kind)
 		}

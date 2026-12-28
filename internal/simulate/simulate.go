@@ -154,7 +154,16 @@ func (p *Paper) Answer(column, value string, pen Pen) {
 		case sheet.Date:
 			d := strings.ReplaceAll(value, "-", "")
 			p.digits(f, d[6:]+d[4:6]+d[:4], pen)
+		case sheet.Moment:
+			d := strings.NewReplacer("-", "", " ", "", ":", "").Replace(value)
+			p.digits(f, d[6:8]+d[4:6]+d[:4]+d[8:], pen)
+		case sheet.Clock:
+			p.digits(f, strings.ReplaceAll(value, ":", ""), pen)
 		case sheet.Number:
+			if v, ok := strings.CutPrefix(value, "-"); ok {
+				value = v
+				p.Cross(column, len(f.Marks)-1, pen)
+			}
 			whole, part, _ := strings.Cut(value, ".")
 			p.digits(f, strings.Repeat(" ", f.Digits-len(whole))+whole+part, pen)
 		default:
@@ -171,7 +180,7 @@ func (p *Paper) Answer(column, value string, pen Pen) {
 
 func (p *Paper) digits(f sheet.Placed, s string, pen Pen) {
 	for _, m := range f.Marks {
-		if m.Col < len(s) && s[m.Col] == byte('0'+m.Row) {
+		if m.Round && m.Col < len(s) && s[m.Col] == byte('0'+m.Row) {
 			x, y := m.Centre()
 			for i := range 60 { // scribbled in, not quite to the edge
 				t := float64(i) / 60

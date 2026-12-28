@@ -22,6 +22,62 @@ func intake(t testing.TB, paper string) *sheet.Spec {
 	return sheet.FromTable(ts[0], paper)
 }
 
+// clinic has the kinds of question that intake does not.
+func clinic(t testing.TB) *sheet.Spec {
+	t.Helper()
+	ts, err := schema.Parse(`CREATE TABLE visit (seen_at timestamp with time zone NOT NULL, wakes time, change int CHECK (change BETWEEN -20 AND 20), ward text CHECK (ward IN ('1','2','3')));`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sheet.FromTable(ts[0], "letter")
+	s.Fields[3].Labels = map[string]string{"1": "North", "2": "South", "3": "The long ward at the back"}
+	return s
+}
+
+func TestClinic(t *testing.T) {
+	s := clinic(t)
+	for _, c := range []struct {
+		seen, wakes, change string
+		extra               func(*simulate.Paper)
+		want                map[string]string
+		unsure              string
+	}{
+		{"2026-12-28 09:05", "23:59", "-7", nil, map[string]string{"seen_at": "2026-12-28 09:05", "wakes": "23:59", "change": "-7"}, ""},
+		{"2026-12-28 24:00", "", "7", nil, map[string]string{"wakes": "", "change": "7"}, "seen_at"},
+		{"2026-12-28     ", "07:00", "0", nil, map[string]string{"wakes": "07:00", "change": "0"}, "seen_at"},
+		{"2026-01-02 00:00", "", "", func(p *simulate.Paper) { p.Cross("change", 20, simulate.Ink) }, map[string]string{"seen_at": "2026-01-02 00:00"}, "change"},
+		{"2026-01-02 00:00", "", "5", func(p *simulate.Paper) { p.Blot("change", 20, simulate.Ink) }, nil, "change"},
+	} {
+		p, err := simulate.Print(s, 1, 1, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Answer("seen_at", c.seen, simulate.Ink)
+		p.Answer("wakes", c.wakes, simulate.Ink)
+		p.Answer("change", c.change, simulate.Ink)
+		p.Cross("ward", 2, simulate.Ink)
+		if c.extra != nil {
+			c.extra(p)
+		}
+		r, err := Page(p.Shoot(simulate.Camera{W: 1700, H: 2250, Zoom: 0.9, Turn: 2, Noise: 4, Blur: 1}, 1), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := answers(r)
+		for k, v := range c.want {
+			if got[k].Value != v || got[k].State == Unsure {
+				t.Errorf("%v: %s = %q (%s %s)", c, k, got[k].Value, got[k].State, got[k].Why)
+			}
+		}
+		if got["ward"].Value != "3" {
+			t.Errorf("ward = %q, and a coded option should give its code", got["ward"].Value)
+		}
+		if c.unsure != "" && got[c.unsure].State != Unsure {
+			t.Errorf("%v: %s = %q (%s)", c, c.unsure, got[c.unsure].Value, got[c.unsure].State)
+		}
+	}
+}
+
 var filled = map[string]string{
 	"full_name": "Rosa Marsh", "dob": "1988-06-14", "age": "36", "bed": "Mother and baby",
 	"has_children": "true", "children_count": "2", "temperature": "37.4",
@@ -161,7 +217,7 @@ func TestDigits(t *testing.T) {
 		"0075": {State: Read, Value: "7.5"}, "4 2 ": {State: Unsure, Value: "42"}, "130 ": {State: Unsure, Value: "130"}, "0000": {State: Read, Value: "0.0"},
 	} {
 		var a Answer
-		number(&a, f, col(in))
+		number(&a, f, col(in), 0)
 		if a.State != want.State || a.Value != want.Value {
 			t.Errorf("%q = %q %s (%s)", in, a.Value, a.State, a.Why)
 		}

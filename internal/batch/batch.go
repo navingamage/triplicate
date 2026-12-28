@@ -205,6 +205,14 @@ func Check(f sheet.Field, v string) error {
 		if _, err := time.Parse("2006-01-02", v); err != nil {
 			return errors.New("there is no such date")
 		}
+	case sheet.Moment:
+		if _, err := time.Parse("2006-01-02 15:04", v); err != nil {
+			return errors.New("there is no such date and time")
+		}
+	case sheet.Clock:
+		if _, err := time.Parse("15:04", v); err != nil {
+			return errors.New("there is no such time")
+		}
 	case sheet.Number:
 		n, err := strconv.ParseFloat(v, 64)
 		if err != nil || strings.ContainsAny(v, "eExXnNiI_") {
@@ -254,6 +262,7 @@ func (b *Batch) Correct(n int, values map[string]string) map[string]error {
 // Format says how rows are written.
 type Format struct {
 	CSV   bool
+	JSON  bool
 	MySQL bool
 	Again bool // include sheets that were exported before
 }
@@ -278,6 +287,8 @@ func (b *Batch) Export(w io.Writer, f Format, now time.Time) (written, waiting i
 	}
 	if f.CSV {
 		err = b.csv(w, ready)
+	} else if f.JSON {
+		err = b.json(w, ready)
 	} else {
 		err = b.sql(w, ready, f.MySQL)
 	}
@@ -313,6 +324,38 @@ func (b *Batch) csv(w io.Writer, sheets []*Sheet) error {
 	}
 	c.Flush()
 	return c.Error()
+}
+
+// json writes a list of rows, with numbers and yes or no as themselves and
+// null for what was left blank.
+func (b *Batch) json(w io.Writer, sheets []*Sheet) error {
+	rows := make([]map[string]any, 0, len(sheets))
+	for _, s := range sheets {
+		row := map[string]any{}
+		for _, f := range b.spec.Fields {
+			v := b.value(s, f)
+			switch {
+			case v == "":
+				row[f.Column] = nil
+			case f.Kind == sheet.YesNo:
+				row[f.Column] = v == "true"
+			case f.Kind == sheet.Number:
+				// A person may have typed 007 or .5, which JSON does not allow.
+				n, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					return fmt.Errorf("sheet %06d: %w", s.Number, err)
+				}
+				row[f.Column] = json.Number(strconv.FormatFloat(n, 'f', -1, 64))
+			default:
+				row[f.Column] = v
+			}
+		}
+		rows = append(rows, row)
+	}
+	e := json.NewEncoder(w)
+	e.SetIndent("", "  ")
+	e.SetEscapeHTML(false)
+	return e.Encode(rows)
 }
 
 func (b *Batch) sql(w io.Writer, sheets []*Sheet, mysql bool) error {

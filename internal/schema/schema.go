@@ -2,6 +2,7 @@ package schema
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -16,6 +17,27 @@ type Column struct {
 	Auto     bool     // the database fills this in itself
 	Options  []string // from an enum or a CHECK (x IN (...))
 	Min, Max *float64 // from a CHECK on its range
+}
+
+// tidy takes out what binary arithmetic adds to a decimal.
+func tidy(v float64) float64 { return math.Round(v*1e6) / 1e6 }
+
+// step is the smallest difference the column can hold, so that "less than 10"
+// becomes 9 for a whole number and 9.9 for one decimal place.
+func (c *Column) step() float64 {
+	switch {
+	case strings.Contains(c.Type, "int"):
+		return 1
+	case strings.Contains(c.Type, "numeric"), strings.Contains(c.Type, "decimal"):
+		if len(c.Args) < 2 {
+			if len(c.Args) == 1 {
+				return 1
+			}
+			return 0
+		}
+		return math.Pow10(-c.Args[1])
+	}
+	return 0
 }
 
 // Table is one CREATE TABLE.
@@ -349,11 +371,16 @@ func checks(t *Table, ts []token) {
 			set(&c.Max, num(j+1))
 		case ts[j].is("<"):
 			if v := num(j + 1); v != nil {
-				w := *v - 1
+				w := tidy(*v - c.step())
 				c.Max = &w
 			}
-		case ts[j].is(">="), ts[j].is(">"):
+		case ts[j].is(">="):
 			set(&c.Min, num(j+1))
+		case ts[j].is(">"):
+			if v := num(j + 1); v != nil {
+				w := tidy(*v + c.step())
+				c.Min = &w
+			}
 		}
 	}
 }

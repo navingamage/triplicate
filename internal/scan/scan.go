@@ -68,7 +68,8 @@ func read(g *grey, w *warp, f sheet.Placed) Answer {
 	a := Answer{Column: f.Column}
 	off := align(g, w, f.Marks)
 	at := func(x, y float64) geom.Point { return w.at(geom.Point{X: x + off.X, Y: y + off.Y}) }
-	a.Crop = crop(g, at, f.Write)
+	// A little more than the question, so that no letter is cut in half.
+	a.Crop = crop(g, at, sheet.Rect{X: f.Write.X - 5, Y: f.Write.Y - 2, W: f.Write.W + 10, H: f.Write.H + 4})
 
 	fills := make([]float64, len(f.Marks))
 	shades := make([]float64, len(f.Marks))
@@ -84,9 +85,18 @@ func read(g *grey, w *warp, f sheet.Placed) Answer {
 		}
 		choice(&a, fills, opts)
 	case sheet.Number:
-		number(&a, f, columns(f.Marks, fills))
+		marks, minus := f.Marks, 0.0
+		if f.Signed {
+			last := len(marks) - 1
+			marks, minus, fills = marks[:last], fills[last], fills[:last]
+		}
+		number(&a, f, columns(marks, fills), minus)
 	case sheet.Date:
 		date(&a, columns(f.Marks, fills))
+	case sheet.Moment:
+		moment(&a, columns(f.Marks, fills))
+	case sheet.Clock:
+		clock(&a, columns(f.Marks, fills))
 	default:
 		if inked(g, at, f) {
 			a.State = Written
@@ -215,13 +225,20 @@ func text(ds []digit) string {
 	return b.String()
 }
 
-func number(a *Answer, f sheet.Placed, ds []digit) {
+func number(a *Answer, f sheet.Placed, ds []digit, minus float64) {
 	whole, part := text(ds[:f.Digits]), text(ds[f.Digits:])
 	if strings.TrimSpace(whole+part) == "" {
 		a.State = Blank
+		if minus >= empty {
+			a.State, a.Why = Unsure, "the minus is marked, with no number"
+		}
 		return
 	}
 	a.Why = trouble(ds)
+	if minus >= empty && (minus < sure || minus >= solid) {
+		// A box that is blacked out was cancelled, or was filled in on purpose.
+		a.Why = "it is not clear whether the minus is marked"
+	}
 	// Some people start at the left and some line up on the right. Both are
 	// plain enough as long as there is no gap in the middle.
 	whole = strings.TrimSpace(whole)
@@ -238,6 +255,9 @@ func number(a *Answer, f sheet.Placed, ds []digit) {
 	a.Value = whole
 	if part != "" {
 		a.Value += "." + part
+	}
+	if minus >= sure && strings.Trim(a.Value, "0.") != "" {
+		a.Value = "-" + a.Value
 	}
 	var v float64
 	fmt.Sscan(a.Value, &v)
@@ -278,6 +298,54 @@ func date(a *Answer, ds []digit) {
 	}
 	if a.Why == "" {
 		a.State = Read
+	}
+}
+
+func clock(a *Answer, ds []digit) {
+	t := text(ds)
+	if strings.TrimSpace(t) == "" {
+		a.State = Blank
+		return
+	}
+	a.State, a.Why = Unsure, trouble(ds)
+	hh := strings.TrimSpace(t[:2])
+	if hh == "" || strings.Contains(t[2:], " ") {
+		a.Why = "part of the time is missing"
+		return
+	}
+	a.Value = fmt.Sprintf("%02s:%s", hh, t[2:])
+	if _, err := time.Parse("15:04", a.Value); err != nil {
+		a.Why = "there is no such time"
+		return
+	}
+	if a.Why == "" {
+		a.State = Read
+	}
+}
+
+// moment is a date and a time. One without the other needs a person.
+func moment(a *Answer, ds []digit) {
+	var d, c Answer
+	date(&d, ds[:8])
+	clock(&c, ds[8:])
+	a.State = Unsure
+	switch {
+	case d.State == Blank && c.State == Blank:
+		a.State = Blank
+		return
+	case d.State == Blank:
+		a.Why = "there is a time and no date"
+	case c.State == Blank:
+		a.Why = "there is a date and no time"
+	case d.State == Read && c.State == Read:
+		a.State = Read
+	case d.Why != "":
+		a.Why = d.Why
+	default:
+		a.Why = c.Why
+	}
+	if d.Value != "" && c.Value != "" {
+		a.Value = d.Value + " " + c.Value
 	}
 }
 

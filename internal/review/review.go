@@ -49,9 +49,11 @@ type row struct {
 	Value, Why string
 	Crop, Bad  string
 	Ask, Focus bool
-	Date       bool
+	Type       string // of input
 	Options    []option
 }
+
+var inputs = map[sheet.Kind]string{sheet.Date: "date", sheet.Moment: "datetime-local", sheet.Clock: "time"}
 
 var cropName = regexp.MustCompile(`^\d{6}-\d+-\d+\.png$`)
 
@@ -94,6 +96,9 @@ func (v *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		values := map[string]string{}
 		for _, f := range v.s.Fields {
 			values[f.Column] = strings.ReplaceAll(r.PostFormValue(f.Column), "\r\n", "\n")
+			if f.Kind == sheet.Moment {
+				values[f.Column] = strings.Replace(values[f.Column], "T", " ", 1)
+			}
 		}
 		if bad = v.b.Correct(now.Number, values); bad == nil {
 			if err := v.b.Save(); err != nil {
@@ -133,7 +138,7 @@ func (v *Server) view(s *batch.Sheet, left int, bad map[string]error, typed map[
 		if a == nil {
 			continue
 		}
-		r := row{Field: f, Value: a.Value, Why: a.Why, Crop: a.Crop, Date: f.Kind == sheet.Date}
+		r := row{Field: f, Value: a.Value, Why: a.Why, Crop: a.Crop, Type: inputs[f.Kind]}
 		switch {
 		case a.State == scan.Unsure:
 			r.Ask = true
@@ -150,11 +155,14 @@ func (v *Server) view(s *batch.Sheet, left int, bad map[string]error, typed map[
 		}
 		switch f.Kind {
 		case sheet.YesNo:
-			r.Options = []option{{"true", "Yes"}, {"false", "No"}}
+			r.Options = []option{{"true", v.s.Say().Yes}, {"false", v.s.Say().No}}
 		case sheet.Choice:
 			for _, o := range f.Options {
-				r.Options = append(r.Options, option{o, o})
+				r.Options = append(r.Options, option{o, f.Shown(o)})
 			}
+		}
+		if f.Kind == sheet.Moment {
+			r.Value = strings.Replace(r.Value, " ", "T", 1) // the way browsers write it
 		}
 		r.Focus = r.Ask && !focused
 		focused = focused || r.Focus

@@ -81,8 +81,8 @@ ALTER TABLE ONLY public.visits ADD CONSTRAINT visits_pkey PRIMARY KEY (id);`)
 	if c["phone"].Type != "character varying" || c["phone"].Args[0] != 20 || c["pregnant"].Type != "boolean" {
 		t.Errorf("types: %+v", c)
 	}
-	if c["weight"].Max == nil || *c["weight"].Max != 399 {
-		t.Errorf("weight max = %v", c["weight"].Max)
+	if c["weight"].Max == nil || *c["weight"].Max != 399.9 || *c["weight"].Min != 0.1 {
+		t.Errorf("weight from %v to %v", *c["weight"].Min, *c["weight"].Max)
 	}
 }
 

@@ -34,6 +34,7 @@ type Mark struct {
 	Rect
 	Row, Col int // option number, or digit value and column
 	Round    bool
+	Minus    bool // the box beside a number that makes it negative
 }
 
 // Placed is a question and where it sits on the page.
@@ -128,12 +129,13 @@ func (s *Spec) Layout() ([]*Page, error) {
 	if len(pages) > 15 {
 		return nil, errors.New("the form needs more than 15 pages, so remove some questions")
 	}
+	words := s.Say()
 	for _, p := range pages {
 		p.Of = len(pages)
 		p.Labels = append(p.Labels,
 			Label{X: left, Y: 82, Size: 17, Bold: true, Text: s.Title},
-			Label{X: left, Y: 98, Size: 8.5, Grey: true, Text: "Mark boxes with an X. If you mark the wrong box, black it out completely and mark the right one."},
-			Label{X: left, Y: 109, Size: 8.5, Grey: true, Text: "Write numbers in the squares and fill one circle below each digit. A star means the answer is needed."},
+			Label{X: left, Y: 98, Size: 8.5, Grey: true, Text: words.Boxes},
+			Label{X: left, Y: 109, Size: 8.5, Grey: true, Text: words.Numbers},
 		)
 	}
 	return pages, nil
@@ -168,9 +170,12 @@ func (s *Spec) block(f Field, width float64) block {
 	b := block{f: f}
 	switch f.Kind {
 	case Choice, YesNo:
-		opts := f.Options
-		if f.Kind == YesNo {
-			opts = []string{"Yes", "No"}
+		opts := []string{s.Say().Yes, s.Say().No}
+		if f.Kind == Choice {
+			opts = nil
+			for _, o := range f.Options {
+				opts = append(opts, f.Shown(o))
+			}
 		}
 		const rowH = 19.0
 		type spot struct{ x, y float64 }
@@ -196,35 +201,49 @@ func (s *Spec) block(f Field, width float64) block {
 			p.Labels = append(p.Labels, Label{X: X, Y: Y + 9, Size: 10, Bold: true, Text: name})
 			return out
 		}
-	case Number, Date:
+	case Number, Date, Moment, Clock:
 		cols, point := f.Digits+f.Decimals, f.Digits
-		heads := ""
-		if f.Kind == Date {
-			cols, point, heads = 8, 0, "DDMMYYYY"
+		var heads []rune
+		var breaks []int // columns with a gap before them
+		switch f.Kind {
+		case Date:
+			heads, breaks = []rune(s.Say().Date), []int{2, 4}
+		case Moment:
+			heads, breaks = []rune(s.Say().Date+s.Say().Time), []int{2, 4, 8, 8, 10}
+		case Clock:
+			heads, breaks = []rune(s.Say().Time), []int{2}
+		default:
+			breaks = []int{point}
 		}
-		const margin, gap = 14.0, 7.0
+		if heads != nil {
+			cols = len(heads)
+		}
+		margin := 14.0
+		if f.Signed {
+			margin += 26 // room for the minus
+		}
+		const gap = 7.0
 		colX := func(c int) float64 {
 			x := margin + float64(c)*pitch
-			if f.Kind == Date {
-				return x + gap*float64(min(c/2, 2))
-			}
-			if c >= point {
-				x += gap
+			for _, b := range breaks {
+				if c >= b {
+					x += gap
+				}
 			}
 			return x
 		}
 		const cell = 17.0
 		b.w = colX(cols-1) + pitch
 		b.h = head + cell + 4 + 10*pitch
-		if heads != "" {
+		if heads != nil {
 			b.h += 9
 		}
 		b.place = func(p *Page, X, Y float64) Placed {
 			out := Placed{Field: f, Write: Rect{X, Y, b.w + 6, b.h + 4}}
 			y := Y + head
-			if heads != "" {
+			if heads != nil {
 				for c := range cols {
-					p.Labels = append(p.Labels, Label{X: X + colX(c) + 3, Y: y + 6, Size: 7, Grey: true, Text: heads[c : c+1]})
+					p.Labels = append(p.Labels, Label{X: X + colX(c) + 3, Y: y + 6, Size: 7, Grey: true, Text: string(heads[c])})
 				}
 				y += 9
 			}
@@ -236,12 +255,19 @@ func (s *Spec) block(f Field, width float64) block {
 			if f.Decimals > 0 {
 				p.Labels = append(p.Labels, Label{X: X + colX(point) - 7, Y: y + cell - 3, Size: 13, Bold: true, Text: "."})
 			}
+			if f.Signed {
+				p.Labels = append(p.Labels, Label{X: X, Y: y + boxSize + 12, Size: 7, Grey: true, Text: s.Say().Minus})
+			}
+			sign := Mark{Rect: Rect{X + 3, y + 2.5, boxSize, boxSize}, Minus: true}
 			y += cell + 4
 			for d := range 10 {
-				p.Labels = append(p.Labels, Label{X: X + 1, Y: y + float64(d)*pitch + 8.6, Size: 8.5, Text: fmt.Sprint(d)})
+				p.Labels = append(p.Labels, Label{X: X + margin - 13, Y: y + float64(d)*pitch + 8.6, Size: 8.5, Text: fmt.Sprint(d)})
 				for c := range cols {
 					out.Marks = append(out.Marks, Mark{Rect: Rect{X + colX(c), y + float64(d)*pitch, bubble, bubble}, Row: d, Col: c, Round: true})
 				}
+			}
+			if f.Signed {
+				out.Marks = append(out.Marks, sign)
 			}
 			p.Labels = append(p.Labels, Label{X: X, Y: Y + 9, Size: 10, Bold: true, Text: name})
 			return out
@@ -266,7 +292,7 @@ func (s *Spec) block(f Field, width float64) block {
 	return b
 }
 
-// Printable swaps characters the built-in PDF fonts cannot draw.
+// Printable swaps characters that would print badly for ones that will not.
 func Printable(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -276,7 +302,7 @@ func Printable(s string) string {
 			return '"'
 		case r == '–' || r == '—':
 			return '-'
-		case r < 32 || r > 255 || r > 126 && r < 160:
+		case r < 32 || r > 126 && r < 160:
 			return '?'
 		}
 		return r
@@ -289,8 +315,10 @@ func TextWidth(s string, size float64, bold bool) float64 {
 	for _, r := range s {
 		if r >= 32 && r < 127 {
 			w += int(helvetica[r-32])
-		} else {
+		} else if r < 256 {
 			w += 556
+		} else {
+			w += 1000 // drawn with a font this cannot see, so leave plenty
 		}
 	}
 	out := float64(w) * size / 1000
