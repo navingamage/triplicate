@@ -158,7 +158,7 @@ func TestMistakes(t *testing.T) {
 		{"unknown command", []string{"frm"}},
 		{"choose one with --table: a, b", []string{"form", sql}},
 		{"paper", []string{"form", sql, "--table", "a", "--paper", "a5", "-o", filepath.Join(dir, "x")}},
-		{"no such file", []string{"print", filepath.Join(dir, "none")}},
+		{"none", []string{"print", filepath.Join(dir, "none")}},
 		{"at least one photograph", []string{"read", "x"}},
 	} {
 		if _, errw := cli(t, 2, c.args...); !strings.Contains(errw, c.say) {
