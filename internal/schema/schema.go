@@ -9,6 +9,7 @@ import (
 // Column is one column of a table.
 type Column struct {
 	Name     string
+	Shown    string // the name as it was written, for making a label
 	Type     string // lower case, without its arguments
 	Args     []int  // varchar(40), numeric(8,2)
 	Required bool
@@ -19,6 +20,7 @@ type Column struct {
 
 // Table is one CREATE TABLE.
 type Table struct {
+	Schema  string // empty when the statement did not give one
 	Name    string
 	Columns []Column
 }
@@ -37,9 +39,9 @@ func (t *Table) column(name string) *Column {
 func Parse(sql string) ([]*Table, error) {
 	enums := map[string][]string{}
 	var tables []*Table
-	find := func(name string) *Table {
+	find := func(schema, name string) *Table {
 		for _, t := range tables {
-			if strings.EqualFold(t.Name, name) {
+			if strings.EqualFold(t.Name, name) && strings.EqualFold(t.Schema, schema) {
 				return t
 			}
 		}
@@ -49,7 +51,7 @@ func Parse(sql string) ([]*Table, error) {
 		p := &parser{t: st}
 		switch {
 		case p.accept("create", "type"):
-			name := p.name()
+			_, name := p.name()
 			if p.accept("as", "enum") {
 				enums[strings.ToLower(name)] = strs(p.t[p.i:])
 			}
@@ -60,7 +62,8 @@ func Parse(sql string) ([]*Table, error) {
 				continue
 			}
 			p.accept("if", "not", "exists")
-			t := &Table{Name: p.name()}
+			t := &Table{}
+			t.Schema, t.Name = p.name()
 			if !p.accept("(") {
 				continue // CREATE TABLE ... AS SELECT
 			}
@@ -138,19 +141,19 @@ func (p *parser) accept(words ...string) bool {
 	return true
 }
 
-// name reads a possibly qualified name and keeps the last part.
-func (p *parser) name() string {
-	n := ""
+// name reads a possibly qualified name and returns the last two parts.
+func (p *parser) name() (schema, n string) {
 	for p.i < len(p.t) {
 		if k := p.t[p.i].kind; k == word || k == quoted {
-			n = p.t[p.i].raw
+			n = p.t[p.i].text // databases ignore the case of unquoted names
 			p.i++
 		}
 		if !p.accept(".") {
 			break
 		}
+		schema = n
 	}
-	return n
+	return schema, n
 }
 
 // body reads everything between the outer parentheses.
@@ -195,7 +198,7 @@ func (p *parser) body(t *Table) {
 }
 
 func column(ts []token) Column {
-	c := Column{Name: ts[0].raw}
+	c := Column{Name: ts[0].text, Shown: ts[0].raw}
 	i := 1
 	for ; i < len(ts); i++ {
 		tk := ts[i]

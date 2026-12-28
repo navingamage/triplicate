@@ -41,6 +41,7 @@ type Field struct {
 // Spec is a form. It is saved as JSON beside the PDF, meant to be edited before
 // printing and needed again for reading.
 type Spec struct {
+	Schema  string   `json:"schema,omitempty"`
 	Table   string   `json:"table"`
 	Title   string   `json:"title"`
 	Paper   string   `json:"paper"` // letter or a4
@@ -51,7 +52,7 @@ type Spec struct {
 
 // FromTable makes a first draft of a form for a table.
 func FromTable(t *schema.Table, paper string) *Spec {
-	s := &Spec{Table: t.Name, Title: Humanise(t.Name), Paper: paper, Next: 1}
+	s := &Spec{Schema: t.Schema, Table: t.Name, Title: Humanise(t.Name), Paper: paper, Next: 1}
 	for _, c := range t.Columns {
 		if c.Auto {
 			s.Skipped = append(s.Skipped, c.Name)
@@ -63,7 +64,7 @@ func FromTable(t *schema.Table, paper string) *Spec {
 }
 
 func fromColumn(c schema.Column) Field {
-	f := Field{Column: c.Name, Label: Humanise(c.Name), Required: c.Required, Min: c.Min, Max: c.Max, Kind: Text, Lines: 1}
+	f := Field{Column: c.Name, Label: Humanise(c.Shown), Required: c.Required, Min: c.Min, Max: c.Max, Kind: Text, Lines: 1}
 	has := func(parts ...string) bool {
 		for _, p := range parts {
 			if strings.Contains(c.Type, p) {

@@ -93,6 +93,23 @@ func TestMySQL(t *testing.T) {
 	}
 }
 
+func TestCase(t *testing.T) {
+	c := only(t, `CREATE TABLE Visits (fullName text, "Ward" text)`)
+	if c["fullname"].Shown != "fullName" || c["Ward"].Name != "Ward" {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestSchemas(t *testing.T) {
+	ts, err := Parse(`CREATE TABLE a.visits (id int); CREATE TABLE b.visits (id int); ALTER TABLE ONLY b.visits ALTER COLUMN id SET DEFAULT nextval('b.s');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts[1].Schema != "b" || ts[1].Name != "visits" || ts[0].Columns[0].Auto || !ts[1].Columns[0].Auto {
+		t.Errorf("%+v %+v", ts[0], ts[1])
+	}
+}
+
 func TestNoTable(t *testing.T) {
 	if _, err := Parse("SELECT 1;"); err == nil {
 		t.Error("expected an error")
