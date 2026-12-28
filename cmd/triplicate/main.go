@@ -205,6 +205,14 @@ func makeForm(args []string, out, errw io.Writer) (int, error) {
 			}
 		}
 	}
+	for c := range s.Fill {
+		fmt.Fprintf(out, "%s gets a new id for every sheet\n", c)
+	}
+	for _, f := range s.Fields {
+		if n := strings.ToLower(f.Column); f.Kind == sheet.Text && f.Required && strings.HasSuffix(n, "_id") {
+			fmt.Fprintf(out, "%s looks like a reference to another table. If every sheet has the same one, take the question out and add: \"fill\": {%q: \"...\"}\n", f.Column, f.Column)
+		}
+	}
 	fmt.Fprintf(out, "edit the labels and the order if you like, then: triplicate print %s\n", *path)
 	return 0, nil
 }

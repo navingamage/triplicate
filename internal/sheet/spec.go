@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -103,6 +104,10 @@ type Spec struct {
 	Fields  []Field  `json:"fields"`
 	Skipped []string `json:"skipped,omitempty"` // columns nobody writes by hand
 	Words   *Words   `json:"words,omitempty"`
+
+	// Fill is for columns that every row needs and nobody writes by hand. The
+	// value may hold {uuid}, {sheet} or {now}.
+	Fill map[string]string `json:"fill,omitempty"`
 }
 
 // FromTable makes a first draft of a form for a table. Columns the database
@@ -115,10 +120,37 @@ func FromTable(t *schema.Table, paper string, ask ...string) *Spec {
 			s.Skipped = append(s.Skipped, c.Name)
 			continue
 		}
+		if !wanted && c.Key && holdsUUID(c) {
+			if s.Fill == nil {
+				s.Fill = map[string]string{}
+			}
+			s.Fill[c.Name] = "{uuid}"
+			continue
+		}
 		s.Fields = append(s.Fields, fromColumn(c))
 	}
 	return s
 }
+
+// holdsUUID reports whether a key is one that programs make up for themselves.
+func holdsUUID(c schema.Column) bool {
+	if len(c.Options) > 0 {
+		return false
+	}
+	if strings.Contains(c.Type, "uuid") {
+		return true
+	}
+	return (strings.Contains(c.Type, "char") || strings.Contains(c.Type, "text")) && (len(c.Args) == 0 || c.Args[0] >= 36) &&
+		idName.MatchString(c.Name)
+}
+
+// SQLite has no types for dates or for yes and no, so the name has to say.
+var (
+	idName    = regexp.MustCompile(`(?i)^(id|uuid|guid)$|_(id|uuid|guid)$|[a-z]I[dD]$`)
+	dayName   = regexp.MustCompile(`(?i)^(dob|date|birthday|birthdate)$|^date_|_(date|dob)$|_on$`)
+	timeName  = regexp.MustCompile(`(?i)[a-z]_at$|_datetime$|^timestamp$`)
+	yesNoName = regexp.MustCompile(`(?i)^(is|has|can|needs|wants)_`)
+)
 
 // unwritable types hold things no one could put on paper. One that is required
 // stays on the form, where leaving it out would only fail later.
@@ -148,8 +180,16 @@ func fromColumn(c schema.Column) Field {
 		return otherwise
 	}
 	switch {
+	case has("int") && len(c.Options) == 2 && slices.Contains(c.Options, "0") && slices.Contains(c.Options, "1"),
+		has("int") && len(c.Options) == 0 && c.Max == nil && yesNoName.MatchString(c.Name):
+		// The column holds 1 and 0, and not every database takes TRUE for them.
+		f.Kind, f.Options, f.Labels = Choice, []string{"1", "0"}, map[string]string{"1": "Yes", "0": "No"}
 	case len(c.Options) > 0:
 		f.Kind, f.Options = Choice, c.Options
+	case has("text", "char") && arg(0, 99) >= 10 && dayName.MatchString(c.Name):
+		f.Kind = Date
+	case has("text", "char") && arg(0, 99) >= 16 && timeName.MatchString(c.Name):
+		f.Kind = Moment
 	case has("bool"), c.Type == "tinyint" && arg(0, 0) == 1:
 		f.Kind = YesNo
 	case c.Type == "date":
@@ -259,6 +299,14 @@ func (s *Spec) Validate() error {
 	if w := s.Say(); len([]rune(w.Date)) != 8 || len([]rune(w.Time)) != 4 {
 		return errors.New("the words for a date need 8 letters, such as DDMMYYYY, and for a time 4, such as HHMM")
 	}
+	for c, v := range s.Fill {
+		if left := strings.NewReplacer("{uuid}", "", "{sheet}", "", "{now}", "").Replace(v); strings.ContainsAny(left, "{}") {
+			return fmt.Errorf("fill: %s can hold {uuid}, {sheet} and {now}, and not %q", c, v)
+		}
+		if slices.ContainsFunc(s.Fields, func(f Field) bool { return strings.EqualFold(f.Column, c) }) {
+			return fmt.Errorf("fill: %s is a question on the form as well", c)
+		}
+	}
 	seen := map[string]bool{}
 	for _, f := range s.Fields {
 		where := fmt.Sprintf("question %q", f.Column)
@@ -293,6 +341,7 @@ func (s *Spec) Hash() uint32 {
 	c := *s
 	c.Next = 0
 	c.Skipped = nil
+	c.Fill = nil // changes the rows, and nothing on the paper
 	b, err := json.Marshal(c)
 	if err != nil {
 		panic(err)

@@ -3,6 +3,7 @@
 package batch
 
 import (
+	"crypto/rand"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,10 @@ type Sheet struct {
 	Reviewed bool               `json:"reviewed"`
 	Spoiled  bool               `json:"spoiled,omitempty"` // set aside, never exported
 	Exported string             `json:"exported,omitempty"`
+
+	// UUID stands for this row in the columns the form fills in by itself. It
+	// is kept, so that exporting again gives the same one.
+	UUID string `json:"uuid,omitempty"`
 }
 
 // Batch is a folder of sheets.
@@ -46,6 +51,7 @@ type Batch struct {
 	Pages  int            `json:"pages"`
 	Sheets map[int]*Sheet `json:"sheets"`
 	spec   *sheet.Spec
+	now    string
 }
 
 // Open loads the batch for a form, or starts one.
@@ -285,6 +291,14 @@ func (b *Batch) Export(w io.Writer, f Format, now time.Time) (written, waiting i
 	if len(ready) == 0 {
 		return 0, waiting, nil
 	}
+	if len(b.spec.Fill) > 0 {
+		for _, s := range ready {
+			if s.UUID == "" {
+				s.UUID = newUUID()
+			}
+		}
+	}
+	b.now = now.UTC().Format("2006-01-02 15:04:05")
 	if f.CSV {
 		err = b.csv(w, ready)
 	} else if f.JSON {
@@ -308,19 +322,41 @@ func (b *Batch) value(s *Sheet, f sheet.Field) string {
 	return ""
 }
 
+// filled returns the columns that nobody was asked about, in order.
+func (b *Batch) filled(s *Sheet) (cols, vals []string) {
+	for c := range b.spec.Fill {
+		cols = append(cols, c)
+	}
+	sort.Strings(cols)
+	r := strings.NewReplacer("{uuid}", s.UUID, "{sheet}", fmt.Sprintf("%06d", s.Number), "{now}", b.now)
+	for _, c := range cols {
+		vals = append(vals, r.Replace(b.spec.Fill[c]))
+	}
+	return cols, vals
+}
+
+func newUUID() string {
+	var u [16]byte
+	rand.Read(u[:])
+	u[6], u[8] = u[6]&0x0f|0x40, u[8]&0x3f|0x80 // version 4
+	return fmt.Sprintf("%x-%x-%x-%x-%x", u[:4], u[4:6], u[6:8], u[8:10], u[10:])
+}
+
 func (b *Batch) csv(w io.Writer, sheets []*Sheet) error {
 	c := csv.NewWriter(w)
 	head := []string{"sheet"}
 	for _, f := range b.spec.Fields {
 		head = append(head, f.Column)
 	}
-	c.Write(head)
+	extra, _ := b.filled(sheets[0])
+	c.Write(append(head, extra...))
 	for _, s := range sheets {
 		row := []string{fmt.Sprintf("%06d", s.Number)}
 		for _, f := range b.spec.Fields {
 			row = append(row, b.value(s, f))
 		}
-		c.Write(row)
+		_, vals := b.filled(s)
+		c.Write(append(row, vals...))
 	}
 	c.Flush()
 	return c.Error()
@@ -332,6 +368,10 @@ func (b *Batch) json(w io.Writer, sheets []*Sheet) error {
 	rows := make([]map[string]any, 0, len(sheets))
 	for _, s := range sheets {
 		row := map[string]any{}
+		cols, vals := b.filled(s)
+		for i, c := range cols {
+			row[c] = vals[i]
+		}
 		for _, f := range b.spec.Fields {
 			v := b.value(s, f)
 			switch {
@@ -398,6 +438,10 @@ func (b *Batch) sql(w io.Writer, sheets []*Sheet, mysql bool) error {
 		if len(cols) == 0 {
 			fmt.Fprintf(&out, "-- sheet %06d is blank\n", s.Number)
 			continue
+		}
+		extra, more := b.filled(s)
+		for i, c := range extra {
+			cols, vals = append(cols, name(c)), append(vals, text(more[i]))
 		}
 		fmt.Fprintf(&out, "-- sheet %06d\nINSERT INTO %s (%s) VALUES (%s);\n", s.Number, table, strings.Join(cols, ", "), strings.Join(vals, ", "))
 	}

@@ -11,7 +11,13 @@
 | short text | one line |
 | long text | several lines |
 | serial, identity, default of now | left out, unless named with `--ask` |
+| a UUID or text key called `id` | left out, and filled in when the rows are written |
 | binary, JSON, UUID, geometry | left out, unless `NOT NULL` |
+
+SQLite has no types for dates or for yes and no. There a text column is taken
+for a date when its name says so, as `filed_on`, `due_date` or `seen_at` do, and
+an integer called `is_`, `has_` or `needs_` something, or one limited to 0 and 1,
+becomes yes or no, kept as 1 or 0.
 
 `NOT NULL` puts a star on the question. A `BETWEEN` or a comparison in a `CHECK`
 sets how many digits there are and what will be accepted.

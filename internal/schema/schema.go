@@ -15,6 +15,7 @@ type Column struct {
 	Args     []int  // varchar(40), numeric(8,2)
 	Required bool
 	Auto     bool     // the database fills this in itself
+	Key      bool     // the primary key, when that is one column
 	Options  []string // from an enum or a CHECK (x IN (...))
 	Min, Max *float64 // from a CHECK on its range
 }
@@ -107,6 +108,7 @@ func Parse(sql string) ([]*Table, error) {
 				}
 			}
 			checks(t, rest)
+			key(t, rest)
 		}
 	}
 	for _, t := range tables {
@@ -214,8 +216,21 @@ func (p *parser) body(t *Table) {
 	}
 	for _, part := range table {
 		checks(t, part)
+		key(t, part)
 		// PRIMARY KEY (id) on a lone integer means SQLite and MySQL number the
 		// rows, but only when the column says so there, so nothing to do here.
+	}
+}
+
+// key marks the column in PRIMARY KEY (id). A key over several columns is made
+// of answers, so those stay as they are.
+func key(t *Table, ts []token) {
+	for i := 0; i+4 < len(ts); i++ {
+		if ts[i].is("primary") && ts[i+1].is("key") && ts[i+2].is("(") && ts[i+4].is(")") {
+			if c := t.column(ts[i+3].raw); c != nil {
+				c.Key = true
+			}
+		}
 	}
 }
 
@@ -254,7 +269,7 @@ func column(ts []token) Column {
 		case rest[j].is("not") && j+1 < len(rest) && rest[j+1].is("null"):
 			c.Required = true
 		case rest[j].is("primary") && j+1 < len(rest) && rest[j+1].is("key"):
-			c.Required = true
+			c.Required, c.Key = true, true
 			c.Auto = c.Auto || c.Type == "integer" // SQLite numbers these itself
 		}
 	}
@@ -342,7 +357,7 @@ func checks(t *Table, ts []token) {
 		switch {
 		case ts[j].is("in") || ts[j].is("=") && j+1 < len(ts) && ts[j+1].is("any"):
 			depth := 0
-			var opts []string
+			var opts, codes []string
 			for k := j; k < len(ts); k++ {
 				if ts[k].is("(") {
 					depth++
@@ -354,7 +369,12 @@ func checks(t *Table, ts []token) {
 				}
 				if ts[k].kind == str {
 					opts = append(opts, ts[k].text)
+				} else if ts[k].kind == number && depth > 0 && strings.Contains(c.Type, "int") {
+					codes = append(codes, ts[k].text)
 				}
+			}
+			if len(opts) == 0 {
+				opts = codes // IN (1, 2, 3)
 			}
 			if len(opts) > 0 {
 				c.Options = opts

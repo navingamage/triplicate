@@ -70,6 +70,14 @@ is one the database fills in, so after an outage every row would say the day it
 was typed in. `form` points these out. Add `--ask arrived` to put the question
 on the paper.
 
+A key such as `id UUID PRIMARY KEY` gets a new value for every sheet. For columns
+that are the same on every row, or that nobody should be asked about, use `fill`
+in the form file:
+
+```json
+"fill": {"id": "{uuid}", "site_id": "north", "source": "paper sheet {sheet}"}
+```
+
 Open `intake.form.json` to change the labels, the order or what is asked. Then
 print it, and keep the file. **The photographs cannot be read without the exact
 form they were printed from.** Print at actual size, on letter paper or with

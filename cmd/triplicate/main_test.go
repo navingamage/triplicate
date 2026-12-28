@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -239,4 +240,69 @@ func TestScansAndJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(rows), &got); err != nil || len(got) != 2 || got[0]["n"] != -4.0 || got[0]["ok"] != false || got[0]["arrived"] != "2026-12-28 21:07" {
 		t.Errorf("%v %s", err, rows)
 	}
+}
+
+// SQLite keeps ids and dates as text, and yes or no as a number.
+func TestSQLiteTable(t *testing.T) {
+	dir := t.TempDir()
+	table := "CREATE TABLE visits (id TEXT PRIMARY KEY, site_id TEXT NOT NULL, seen_on TEXT, is_new INTEGER NOT NULL DEFAULT 0, source TEXT);"
+	sql, form := filepath.Join(dir, "s.sql"), filepath.Join(dir, "f.json")
+	os.WriteFile(sql, []byte(table), 0o600)
+	if out, _ := cli(t, 0, "form", sql, "-o", form); !strings.Contains(out, "id gets a new id for every sheet") || !strings.Contains(out, "site_id looks like a reference") {
+		t.Error(out)
+	}
+	s, err := sheet.Load(form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.Hash()
+	s.Fields = slices.DeleteFunc(s.Fields, func(f sheet.Field) bool { return f.Column == "site_id" || f.Column == "source" })
+	hash := s.Hash()
+	s.Fill["site_id"], s.Fill["source"] = "it's north", "sheet {sheet}"
+	if s.Hash() != hash || hash == before {
+		t.Error("filling in a column should not change which form the paper is")
+	}
+	if err := s.Save(form); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 2; n++ {
+		p, err := simulate.Print(s, 1, n, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Answer("seen_on", "2026-12-28", simulate.Ink)
+		p.Answer("is_new", "1", simulate.Ink)
+		f, _ := os.Create(filepath.Join(dir, fmt.Sprintf("%d.jpg", n)))
+		jpeg.Encode(f, p.Shoot(simulate.Camera{W: 1700, H: 2200, Zoom: 0.95}, 1), nil)
+		f.Close()
+	}
+	cli(t, 0, "read", form, filepath.Join(dir, "*.jpg"))
+	rows, _ := cli(t, 0, "export", form)
+	if again, _ := cli(t, 0, "export", form, "--again"); again != rows {
+		t.Errorf("the ids changed the second time:\n%s%s", rows, again)
+	}
+	if ids := regexp.MustCompile(`'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'`).FindAllString(rows, -1); len(ids) != 2 || ids[0] == ids[1] {
+		t.Errorf("ids: %v\n%s", ids, rows)
+	}
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("sqlite3 is not here to load the rows into")
+	}
+	cmd := exec.Command("sqlite3", ":memory:")
+	cmd.Stdin = strings.NewReader(table + rows + "SELECT site_id, seen_on, is_new + 1, source FROM visits;\n")
+	if got, err := cmd.CombinedOutput(); err != nil || string(got) != "it's north|2026-12-28|2|sheet 000001\nit's north|2026-12-28|2|sheet 000002\n" {
+		t.Errorf("%v\n%s", err, got)
+	}
+	os.WriteFile(form, []byte(strings.Replace(mustRead(t, form), "{sheet}", "{shet}", 1)), 0o600)
+	if _, errw := cli(t, 2, "status", form); !strings.Contains(errw, "{shet}") {
+		t.Error(errw)
+	}
+}
+
+func mustRead(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
