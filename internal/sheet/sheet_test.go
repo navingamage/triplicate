@@ -2,6 +2,7 @@ package sheet
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/navingamage/triplicate/internal/schema"
@@ -132,5 +133,19 @@ func TestHashAndSave(t *testing.T) {
 	back.Fields[0].Kind = "essay"
 	if back.Validate() == nil {
 		t.Error("an unknown kind should be refused")
+	}
+}
+
+func TestLeftOut(t *testing.T) {
+	ts, err := schema.Parse(`CREATE TABLE t (a int, extra jsonb, ref uuid NOT NULL, scan bytea, paid money, at timestamptz)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := FromTable(ts[0], "letter")
+	if got := strings.Join(s.Skipped, " "); got != "extra scan" {
+		t.Errorf("left out %q", got)
+	}
+	if k := s.Fields[2].Kind; k != Number {
+		t.Errorf("money is %s", k)
 	}
 }

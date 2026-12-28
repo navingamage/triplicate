@@ -174,7 +174,7 @@ func makeForm(args []string, out, errw io.Writer) (int, error) {
 	}
 	fmt.Fprintf(out, "%s: %d questions on %d page%s\n", *path, len(s.Fields), len(pages), plural(len(pages)))
 	if len(s.Skipped) > 0 {
-		fmt.Fprintf(out, "left out, because the database fills them in: %s\n", strings.Join(s.Skipped, ", "))
+		fmt.Fprintf(out, "left out, as nobody writes these by hand: %s\n", strings.Join(s.Skipped, ", "))
 	}
 	fmt.Fprintf(out, "edit the labels and the order if you like, then: triplicate print %s\n", *path)
 	return 0, nil

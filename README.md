@@ -57,7 +57,7 @@ triplicate print intake.form.json --copies 200
 `form` turns each column into a question. A `CHECK (bed IN (...))` or an enum
 becomes tick boxes, a boolean becomes yes or no, numbers and dates become grids
 of circles, and text becomes lines to write on. Columns the database fills in by
-itself are left out.
+itself are left out, and so are types like JSON.
 
 Open `intake.form.json` to change the labels, the order or what is asked. Then
 print it, and keep the file. **The photographs cannot be read without the exact
@@ -69,7 +69,7 @@ form they were printed from.** Print at actual size, on letter paper or with
 ```bash
 triplicate read intake.form.json photos/*.jpg
 triplicate review intake.form.json
-triplicate export intake.form.json | psql -1 -v ON_ERROR_STOP=1 mydb
+triplicate export intake.form.json | psql -v ON_ERROR_STOP=1 mydb
 ```
 
 A photograph may be crooked, upside down, in shadow or of a page that does not

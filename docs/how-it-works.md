@@ -8,9 +8,10 @@
 | boolean, `TINYINT(1)` | yes or no |
 | integer, decimal | a column of circles for each digit |
 | date | day, month and year in circles |
-| short text | one line |
+| short text, time, timestamp | one line |
 | long text | several lines |
-| serial, identity, default of now, binary, JSON | left out |
+| serial, identity, default of now | left out |
+| binary, JSON, UUID, geometry | left out, unless `NOT NULL` |
 
 `NOT NULL` puts a star on the question. A `BETWEEN` or a comparison in a `CHECK`
 sets how many digits there are and what will be accepted.

@@ -47,20 +47,31 @@ type Spec struct {
 	Paper   string   `json:"paper"` // letter or a4
 	Next    int      `json:"next_sheet"`
 	Fields  []Field  `json:"fields"`
-	Skipped []string `json:"skipped,omitempty"` // columns the database fills in
+	Skipped []string `json:"skipped,omitempty"` // columns nobody writes by hand
 }
 
 // FromTable makes a first draft of a form for a table.
 func FromTable(t *schema.Table, paper string) *Spec {
 	s := &Spec{Schema: t.Schema, Table: t.Name, Title: Humanise(t.Name), Paper: paper, Next: 1}
 	for _, c := range t.Columns {
-		if c.Auto {
+		if c.Auto || !c.Required && unwritable(c.Type) {
 			s.Skipped = append(s.Skipped, c.Name)
 			continue
 		}
 		s.Fields = append(s.Fields, fromColumn(c))
 	}
 	return s
+}
+
+// unwritable types hold things no one could put on paper. One that is required
+// stays on the form, where leaving it out would only fail later.
+func unwritable(kind string) bool {
+	for _, t := range []string{"json", "bytea", "blob", "binary", "uuid", "tsvector", "geometry", "geography"} {
+		if strings.Contains(kind, t) {
+			return true
+		}
+	}
+	return false
 }
 
 func fromColumn(c schema.Column) Field {
@@ -89,6 +100,8 @@ func fromColumn(c schema.Column) Field {
 	case has("numeric", "decimal"):
 		f.Kind, f.Decimals = Number, arg(1, 0)
 		f.Digits = arg(0, 6) - f.Decimals
+	case has("money"):
+		f.Kind, f.Digits, f.Decimals = Number, 6, 2
 	case has("real", "double", "float"):
 		f.Kind, f.Digits, f.Decimals = Number, 4, 2
 	case has("int") && !has("interval", "point"):
