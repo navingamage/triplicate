@@ -11,8 +11,9 @@ import (
 	"github.com/navingamage/triplicate/internal/sheet"
 )
 
-// Write prints copies of a form, numbered from first.
-func Write(w io.Writer, s *sheet.Spec, first, copies int) error {
+// Write prints copies of a form, numbered from first. The font is only needed
+// for labels outside Western European languages, and may be nil.
+func Write(w io.Writer, s *sheet.Spec, first, copies int, font *Font) error {
 	pages, err := s.Layout()
 	if err != nil {
 		return err
@@ -20,25 +21,42 @@ func Write(w io.Writer, s *sheet.Spec, first, copies int) error {
 	if first+copies-1 > sheet.MaxSheet {
 		return fmt.Errorf("sheet numbers stop at %d", sheet.MaxSheet)
 	}
+	var texts []string
+	for _, p := range pages {
+		for _, l := range append(p.Labels[:len(p.Labels):len(p.Labels)], Footer(s, p, first)) {
+			texts = append(texts, sheet.Printable(l.Text))
+		}
+	}
+	if err := check(texts, font); err != nil {
+		return err
+	}
 	d := &doc{}
 	catalog, tree := d.reserve(), d.reserve()
 	regular := d.object("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
 	bold := d.object("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+	extra, more := 0, ""
+	if font != nil {
+		extra = d.reserve()
+		more = fmt.Sprintf(" /F3 %d 0 R", extra)
+	}
 	var kids []string
 	for n := first; n < first+copies; n++ {
 		for _, p := range pages {
-			content := d.stream(draw(p, s.Hash(), n))
-			id := d.object(fmt.Sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] /Contents %d 0 R /Resources << /Font << /F1 %d 0 R /F2 %d 0 R >> >> >>",
-				tree, p.W, p.H, content, regular, bold))
+			content := d.stream(draw(s, p, n, font))
+			id := d.object(fmt.Sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] /Contents %d 0 R /Resources << /Font << /F1 %d 0 R /F2 %d 0 R%s >> >> >>",
+				tree, p.W, p.H, content, regular, bold, more))
 			kids = append(kids, fmt.Sprintf("%d 0 R", id))
 		}
+	}
+	if font != nil {
+		font.embed(d, extra)
 	}
 	d.fill(tree, fmt.Sprintf("<< /Type /Pages /Count %d /Kids [%s] >>", len(kids), strings.Join(kids, " ")))
 	d.fill(catalog, fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R /ViewerPreferences << /PrintScaling /None >> >>", tree))
 	return d.write(w, catalog)
 }
 
-func draw(p *sheet.Page, hash uint32, n int) []byte {
+func draw(s *sheet.Spec, p *sheet.Page, n int, extra *Font) []byte {
 	var b bytes.Buffer
 	// PDF measures up from the bottom, and the layout measures down.
 	rect := func(r sheet.Rect, op string) {
@@ -60,7 +78,7 @@ func draw(p *sheet.Page, hash uint32, n int) []byte {
 			rect(t, "f")
 		}
 	}
-	bits := sheet.Code{Form: hash, Page: p.Number, Sheet: n}.Bits()
+	bits := sheet.Code{Form: s.Hash(), Page: p.Number, Sheet: n}.Bits()
 	for i, on := range bits {
 		if on {
 			rect(p.Bits[i], "f")
@@ -80,7 +98,7 @@ func draw(p *sheet.Page, hash uint32, n int) []byte {
 	for _, r := range p.Rules {
 		fmt.Fprintf(&b, "%.2f %.2f m %.2f %.2f l S\n", r.X, p.H-r.Y, r.X+r.W, p.H-r.Y-r.H)
 	}
-	labels := append(p.Labels[:len(p.Labels):len(p.Labels)], Footer(p, n))
+	labels := append(p.Labels[:len(p.Labels):len(p.Labels)], Footer(s, p, n))
 	for _, l := range labels {
 		font, grey := "F1", "0"
 		if l.Bold {
@@ -89,6 +107,14 @@ func draw(p *sheet.Page, hash uint32, n int) []byte {
 		if l.Grey {
 			grey = "0.35"
 		}
+		if text := sheet.Printable(l.Text); extra != nil && strings.ContainsFunc(text, func(r rune) bool { return !builtIn(r) }) {
+			mode := "0 Tr"
+			if l.Bold { // there is only one weight, so thicken it
+				mode = fmt.Sprintf("%s G 2 Tr %.2f w", grey, l.Size/32)
+			}
+			fmt.Fprintf(&b, "q %s g BT %s /F3 %.1f Tf %.2f %.2f Td <%s> Tj ET Q\n", grey, mode, l.Size, l.X, p.H-l.Y, extra.encode(text))
+			continue
+		}
 		fmt.Fprintf(&b, "%s g BT /%s %.1f Tf %.2f %.2f Td (%s) Tj ET\n", grey, font, l.Size, l.X, p.H-l.Y, escape(l.Text))
 	}
 	return b.Bytes()
@@ -96,8 +122,13 @@ func draw(p *sheet.Page, hash uint32, n int) []byte {
 
 // Footer names the copy and page for people. The strip at the top says the same
 // thing for the reader.
-func Footer(p *sheet.Page, n int) sheet.Label {
-	return sheet.Label{X: 72, Y: p.H - 36, Size: 9, Text: fmt.Sprintf("Sheet %06d   Page %d of %d", n, p.Number, p.Of)}
+func Footer(s *sheet.Spec, p *sheet.Page, n int) sheet.Label {
+	w := s.Say()
+	text := fmt.Sprintf("%s %06d   %s %d/%d", w.Sheet, n, w.Page, p.Number, p.Of)
+	if n == 0 {
+		text = fmt.Sprintf("SAMPLE   %s %d/%d", w.Page, p.Number, p.Of)
+	}
+	return sheet.Label{X: 72, Y: p.H - 36, Size: 9, Text: text}
 }
 
 func circle(b *bytes.Buffer, x, y, r float64) {

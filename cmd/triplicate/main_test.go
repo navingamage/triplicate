@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"compress/zlib"
+	"encoding/json"
+	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"net/http"
@@ -168,5 +172,71 @@ func TestMistakes(t *testing.T) {
 	}
 	if out, _ := cli(t, 1, "read", form, sql); !strings.Contains(out, "not a JPEG or PNG") {
 		t.Error(out)
+	}
+}
+
+// A flat scan inside a PDF, the way an office scanner sends it.
+func scannedPDF(img *image.Gray, filter string) []byte {
+	var data bytes.Buffer
+	if filter == "DCTDecode" {
+		jpeg.Encode(&data, img, &jpeg.Options{Quality: 80})
+	} else {
+		z := zlib.NewWriter(&data)
+		z.Write(img.Pix)
+		z.Close()
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "%%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n<< /Type /XObject /Subtype /Image /Width 40 /Height 40 /BitsPerComponent 8 /Length 1 >>\nstream\nx\nendstream\nendobj\n"+
+		"3 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/%s] /Length %d >>\nstream\n",
+		img.Rect.Dx(), img.Rect.Dy(), filter, data.Len())
+	b.Write(data.Bytes())
+	b.WriteString("\nendstream\nendobj\n%%EOF\n")
+	return b.Bytes()
+}
+
+// Folders, patterns and scanned PDFs, a sample page, and the answers as JSON.
+func TestScansAndJSON(t *testing.T) {
+	dir := t.TempDir()
+	sql, form, in := filepath.Join(dir, "s.sql"), filepath.Join(dir, "f.json"), filepath.Join(dir, "in")
+	os.WriteFile(sql, []byte("CREATE TABLE t (id serial, n int CHECK (n >= -9 AND n <= 9), ok boolean, arrived timestamp DEFAULT now());"), 0o600)
+	if out, _ := cli(t, 0, "form", sql, "-o", form); !strings.Contains(out, "--ask arrived") {
+		t.Errorf("no warning that the time would be wrong:\n%s", out)
+	}
+	cli(t, 2, "form", sql, "-o", filepath.Join(dir, "g.json"), "--ask", "arived")
+	os.Remove(form)
+	cli(t, 0, "form", sql, "-o", form, "--ask", "arrived")
+	cli(t, 0, "print", form, "--sample")
+	s, err := sheet.Load(form)
+	if err != nil || s.Next != 1 {
+		t.Fatalf("a sample used up a number: %v", err)
+	}
+	os.Mkdir(in, 0o700)
+	os.WriteFile(filepath.Join(in, "notes.txt"), nil, 0o600)
+	for n, filter := range []string{"DCTDecode", "DCTDecode", "FlateDecode"} {
+		p, err := simulate.Print(s, 1, n, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Answer("n", "-4", simulate.Ink)
+		p.Answer("ok", "false", simulate.Ink)
+		p.Answer("arrived", "2026-12-28 21:07", simulate.Ink)
+		img := p.Shoot(simulate.Camera{W: 1700, H: 2200, Zoom: 0.98}, 1)
+		os.WriteFile(filepath.Join(in, fmt.Sprintf("%d.pdf", n)), scannedPDF(img, filter), 0o600)
+	}
+	out, _ := cli(t, 1, "read", form, in)
+	if !strings.Contains(out, "✗ 0.pdf picture 1  sheet 000000 page 1: this is the sample page") || !strings.Contains(out, "2 ready") {
+		t.Error(out)
+	}
+	if out, _ := cli(t, 1, "read", form, filepath.Join(in, "[12].pdf")); strings.Count(out, "already in the batch") != 2 {
+		t.Error(out)
+	}
+	cli(t, 2, "read", form, filepath.Join(in, "*.jpg"))
+	if out, _ := cli(t, 0, "status", form, "--json"); strings.Count(out, `"state": "ready"`) != 2 {
+		t.Error(out)
+	}
+	rows, _ := cli(t, 0, "export", form, "--json")
+	var got []map[string]any
+	if err := json.Unmarshal([]byte(rows), &got); err != nil || len(got) != 2 || got[0]["n"] != -4.0 || got[0]["ok"] != false || got[0]["arrived"] != "2026-12-28 21:07" {
+		t.Errorf("%v %s", err, rows)
 	}
 }

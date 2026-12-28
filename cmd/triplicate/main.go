@@ -4,12 +4,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +30,7 @@ import (
 	"github.com/navingamage/triplicate/internal/sheet"
 )
 
-// Version is set at build time.
+// Version is set at build time. A copy from `go install` knows its own.
 var Version = "dev"
 
 const usage = `triplicate keeps the front desk working when the computers are down.
@@ -39,20 +39,25 @@ Before:
   triplicate form <schema.sql>      make a form from a CREATE TABLE statement
       --table <name>                which table, when there are several
       --paper letter|a4             (default letter)
+      --ask <column,column>         include columns the database usually fills in
       -o <file>                     (default <table>.form.json)
   triplicate print <form.json>      write numbered copies as a PDF
       --copies <n>                  (default 20)
+      --sample                      one page to check, that uses up no number
+      --font <file.ttf>             for labels the built-in font cannot write
       -o <file>                     (default <table>-<first number>.pdf)
 
 After:
-  triplicate read <form.json> <photo>...
+  triplicate read <form.json> <photo>...       pictures, scanned PDFs or folders
       --replace                     read a sheet again, over the last time
   triplicate review <form.json>     check doubtful answers and type handwriting
+      --open                        open the page in the browser
   triplicate status <form.json>     what is ready and what is not
+      --json                        for another program
   triplicate spoil <form.json> <sheet>...
       --undo                        set spoiled sheets aside, or bring them back
   triplicate export <form.json>     write finished sheets as SQL
-      --csv, --mysql                other ways of writing them
+      --csv, --json, --mysql        other ways of writing them
       --again                       include sheets already exported
       -o <file>                     (default standard output)
 
@@ -75,7 +80,7 @@ func run(args []string, out, errw io.Writer) int {
 	}
 	switch args[0] {
 	case "version", "--version":
-		fmt.Fprintln(out, Version)
+		fmt.Fprintln(out, version())
 		return 0
 	case "help", "-h", "--help":
 		fmt.Fprint(out, usage)
@@ -114,10 +119,20 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
+func version() string {
+	if Version == "dev" {
+		if b, ok := debug.ReadBuildInfo(); ok && b.Main.Version != "" && b.Main.Version != "(devel)" {
+			return b.Main.Version
+		}
+	}
+	return Version
+}
+
 func makeForm(args []string, out, errw io.Writer) (int, error) {
 	fs := flag.NewFlagSet("form", flag.ContinueOnError)
 	table := fs.String("table", "", "")
 	paper := fs.String("paper", "letter", "")
+	ask := fs.String("ask", "", "")
 	path := fs.String("o", "", "")
 	files, err := parse(fs, args)
 	if err != nil {
@@ -154,7 +169,16 @@ func makeForm(args []string, out, errw io.Writer) (int, error) {
 	if chosen == nil {
 		return 0, fmt.Errorf("choose one with --table: %s", strings.Join(names, ", "))
 	}
-	s := sheet.FromTable(chosen, strings.ToLower(*paper))
+	var wanted []string
+	if *ask != "" {
+		wanted = strings.Split(strings.ReplaceAll(*ask, " ", ""), ",")
+	}
+	for _, w := range wanted {
+		if !slices.ContainsFunc(chosen.Columns, func(c schema.Column) bool { return strings.EqualFold(c.Name, w) }) {
+			return 0, fmt.Errorf("%s has no column called %q", chosen.Name, w)
+		}
+	}
+	s := sheet.FromTable(chosen, strings.ToLower(*paper), wanted...)
 	if err := s.Validate(); err != nil {
 		return 0, err
 	}
@@ -175,6 +199,11 @@ func makeForm(args []string, out, errw io.Writer) (int, error) {
 	fmt.Fprintf(out, "%s: %d questions on %d page%s\n", *path, len(s.Fields), len(pages), plural(len(pages)))
 	if len(s.Skipped) > 0 {
 		fmt.Fprintf(out, "left out, as nobody writes these by hand: %s\n", strings.Join(s.Skipped, ", "))
+		for _, c := range chosen.Columns {
+			if t := c.Type; slices.Contains(s.Skipped, c.Name) && (strings.Contains(t, "time") || t == "date") {
+				fmt.Fprintf(out, "  %s will hold the day the rows are entered, not the day of the visit. To ask for it: --ask %s\n", c.Name, c.Name)
+			}
+		}
 	}
 	fmt.Fprintf(out, "edit the labels and the order if you like, then: triplicate print %s\n", *path)
 	return 0, nil
@@ -183,6 +212,8 @@ func makeForm(args []string, out, errw io.Writer) (int, error) {
 func printForm(args []string, out, errw io.Writer) (int, error) {
 	fs := flag.NewFlagSet("print", flag.ContinueOnError)
 	copies := fs.Int("copies", 20, "")
+	sample := fs.Bool("sample", false, "")
+	font := fs.String("font", "", "")
 	path := fs.String("o", "", "")
 	files, err := parse(fs, args)
 	if err != nil {
@@ -195,16 +226,36 @@ func printForm(args []string, out, errw io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	var f *pdf.Font
+	if *font != "" {
+		b, err := os.ReadFile(*font)
+		if err != nil {
+			return 0, err
+		}
+		if f, err = pdf.ParseFont(b); err != nil {
+			return 0, fmt.Errorf("%s: %w", *font, err)
+		}
+	}
 	first := s.Next
+	if *sample {
+		first, *copies = 0, 1
+		if *path == "" {
+			*path = filepath.Join(filepath.Dir(files[0]), s.Table+"-sample.pdf")
+		}
+	}
 	if *path == "" {
 		*path = filepath.Join(filepath.Dir(files[0]), fmt.Sprintf("%s-%06d.pdf", s.Table, first))
 	}
 	var b bytes.Buffer
-	if err := pdf.Write(&b, s, first, *copies); err != nil {
+	if err := pdf.Write(&b, s, first, *copies, f); err != nil {
 		return 0, err
 	}
 	if err := os.WriteFile(*path, b.Bytes(), 0o644); err != nil {
 		return 0, err
+	}
+	if *sample {
+		fmt.Fprintf(out, "%s: a sample to look at and try your printer with\n", *path)
+		return 0, nil
 	}
 	// The count moves on so that no two sheets ever share a number, which is
 	// how a sheet photographed twice is recognised.
@@ -248,28 +299,34 @@ func readPhotos(args []string, out, errw io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	photos := files[1:]
+	photos, err := gather(files[1:])
+	if err != nil {
+		return 0, err
+	}
 	results := make([]*scan.Result, len(photos))
 	errs := make([]error, len(photos))
 	slots := make(chan struct{}, max(1, runtime.NumCPU()/2))
 	var wg sync.WaitGroup
-	for i, name := range photos {
+	for i, p := range photos {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			img, err := decode(name)
+			img, err := p.open()
 			if err == nil {
 				results[i], err = scan.Page(img, s)
+			}
+			if err == nil && results[i].Code.Sheet == 0 {
+				err = errors.New("this is the sample page, which is not a record")
 			}
 			errs[i] = err
 		})
 	}
 	wg.Wait()
 	failed := 0
-	for i, name := range photos {
+	for i, p := range photos {
 		err := errs[i]
 		if err == nil {
-			err = b.Add(results[i], filepath.Base(name), *replace)
+			err = b.Add(results[i], p.name, *replace)
 		}
 		if err != nil {
 			failed++
@@ -277,10 +334,10 @@ func readPhotos(args []string, out, errw io.Writer) (int, error) {
 			if results[i] != nil {
 				where = fmt.Sprintf("sheet %06d page %d: ", results[i].Code.Sheet, results[i].Code.Page)
 			}
-			fmt.Fprintf(out, "✗ %s  %s%v\n", filepath.Base(name), where, err)
+			fmt.Fprintf(out, "✗ %s  %s%v\n", p.name, where, err)
 			continue
 		}
-		fmt.Fprintf(out, "✓ %s  sheet %06d page %d\n", filepath.Base(name), results[i].Code.Sheet, results[i].Code.Page)
+		fmt.Fprintf(out, "✓ %s  sheet %06d page %d\n", p.name, results[i].Code.Sheet, results[i].Code.Page)
 	}
 	if err := b.Save(); err != nil {
 		return 0, err
@@ -290,44 +347,6 @@ func readPhotos(args []string, out, errw io.Writer) (int, error) {
 		code = 1
 	}
 	return code, nil
-}
-
-func decode(name string) (image.Image, error) {
-	if ext := strings.ToLower(filepath.Ext(name)); ext == ".heic" || ext == ".heif" {
-		return heic(name)
-	}
-	f, err := os.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
-	if err != nil {
-		return nil, fmt.Errorf("this is not a JPEG or PNG picture: %w", err)
-	}
-	return img, nil
-}
-
-// heic converts an iPhone's own format with the tool every Mac has.
-func heic(name string) (image.Image, error) {
-	tool, err := exec.LookPath("sips")
-	if err != nil {
-		return nil, errors.New("HEIC pictures can only be read on a Mac: set the phone to Settings, Camera, Formats, Most Compatible, or convert it to JPEG")
-	}
-	dir, err := os.MkdirTemp("", "triplicate-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	full, err := filepath.Abs(name)
-	if err != nil {
-		return nil, err
-	}
-	to := filepath.Join(dir, "photo.jpg")
-	if msg, err := exec.Command(tool, "-s", "format", "jpeg", full, "--out", to).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("converting from HEIC: %s", bytes.TrimSpace(msg))
-	}
-	return decode(to)
 }
 
 func summary(out io.Writer, form string, b *batch.Batch) int {
@@ -367,7 +386,9 @@ func summary(out io.Writer, form string, b *batch.Batch) int {
 }
 
 func status(args []string, out, errw io.Writer) (int, error) {
-	files, err := parse(flag.NewFlagSet("status", flag.ContinueOnError), args)
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "")
+	files, err := parse(fs, args)
 	if err != nil {
 		return 0, err
 	}
@@ -378,7 +399,35 @@ func status(args []string, out, errw io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if *asJSON {
+		return statusJSON(out, b)
+	}
 	return summary(out, files[0], b), nil
+}
+
+func statusJSON(out io.Writer, b *batch.Batch) (int, error) {
+	type entry struct {
+		Sheet    int      `json:"sheet"`
+		State    string   `json:"state"` // ready, waiting, exported or spoiled
+		Problems []string `json:"problems,omitempty"`
+	}
+	list, code := []entry{}, 0
+	for _, n := range b.Numbers() {
+		s := b.Sheets[n]
+		e := entry{Sheet: n, State: "ready", Problems: b.Problems(s)}
+		switch {
+		case s.Spoiled:
+			e.State, e.Problems = "spoiled", nil
+		case len(e.Problems) > 0:
+			e.State, code = "waiting", 1
+		case s.Exported != "":
+			e.State = "exported"
+		}
+		list = append(list, e)
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return code, enc.Encode(list)
 }
 
 func spoil(args []string, out, errw io.Writer) (int, error) {
@@ -409,7 +458,9 @@ func spoil(args []string, out, errw io.Writer) (int, error) {
 }
 
 func reviewSheets(args []string, out, errw io.Writer) (int, error) {
-	files, err := parse(flag.NewFlagSet("review", flag.ContinueOnError), args)
+	fs := flag.NewFlagSet("review", flag.ContinueOnError)
+	open := fs.Bool("open", false, "")
+	files, err := parse(fs, args)
 	if err != nil {
 		return 0, err
 	}
@@ -431,7 +482,13 @@ func reviewSheets(args []string, out, errw io.Writer) (int, error) {
 	v := review.New(b, s)
 	srv := &http.Server{Handler: v, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(l)
-	fmt.Fprintf(out, "%d to check. Open this page, and press Ctrl-C to stop part way:\n\n  http://%s%s\n\n", len(b.Waiting()), l.Addr(), v.Path())
+	address := fmt.Sprintf("http://%s%s", l.Addr(), v.Path())
+	fmt.Fprintf(out, "%d to check. Open this page, and press Ctrl-C to stop part way:\n\n  %s\n\n", len(b.Waiting()), address)
+	if *open {
+		if err := browse(address); err != nil {
+			fmt.Fprintln(errw, "the browser did not open:", err)
+		}
+	}
 	<-v.Done
 	time.Sleep(500 * time.Millisecond) // let the last page arrive
 	srv.Close()
@@ -443,6 +500,7 @@ func export(args []string, out, errw io.Writer) (int, error) {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	var f batch.Format
 	fs.BoolVar(&f.CSV, "csv", false, "")
+	fs.BoolVar(&f.JSON, "json", false, "")
 	fs.BoolVar(&f.MySQL, "mysql", false, "")
 	fs.BoolVar(&f.Again, "again", false, "")
 	path := fs.String("o", "", "")
@@ -481,6 +539,16 @@ func export(args []string, out, errw io.Writer) (int, error) {
 		return 1, nil
 	}
 	return 0, nil
+}
+
+func browse(address string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", address).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", address).Start()
+	}
+	return exec.Command("xdg-open", address).Start()
 }
 
 func plural(n int) string {
